@@ -150,6 +150,14 @@ async fn main() {
 		limits,
 		health,
 	});
+	// Automatic embeddings (`embed.rs`): only with a database, which holds the columns.
+	if let Some(settings) = &config.log {
+		tokio::spawn(snout_psyche::embed::run(
+			settings.database_url.clone(),
+			router(proxy.clone()),
+			config.jwt_secret.clone(),
+		));
+	}
 	let models = live.get().models().len();
 	for model in live.get().unpriced() {
 		// PS14: served, and logged with no cost. A price on the model silences it.

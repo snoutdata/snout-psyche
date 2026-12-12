@@ -752,6 +752,10 @@ pub fn router(proxy: Arc<Proxy>) -> Router {
 		.route("/admin/usage", get(usage))
 		.route("/admin/health", get(health_report))
 		.route("/admin/requests", get(requests))
+		.route("/admin/embeddings", get(list_embeddings))
+		.route("/admin/embeddings/{id}", patch(edit_embedding))
+		.route("/admin/embeddings/{id}/retry", post(retry_embedding))
+		.route("/admin/embeddings/{id}/failures", get(embedding_failures))
 		.route(
 			"/admin/credentials/{name}",
 			put(set_credential).delete(delete_credential),
@@ -2088,6 +2092,157 @@ async fn create_limit(
 	.await;
 	match result {
 		Ok(made) => (StatusCode::CREATED, axum::Json(made)).into_response(),
+		Err(error) => error.into_response(),
+	}
+}
+
+/// The automatic embedding columns (`embed.rs`, migration 16), with what each has left to do. They
+/// are set up and taken down by the table's owner in SQL (`psyche.embed_column`), never here: only
+/// an owner can create the triggers and grant the columns.
+async fn list_embeddings(State(proxy): State<Arc<Proxy>>, headers: HeaderMap) -> Response {
+	let result = async {
+		let (_, client) = admin(&proxy, &headers).await?;
+		let text: String = client
+			.query_one(
+				"SELECT coalesce(json_agg(r ORDER BY r.id), '[]')::text \
+				 FROM psyche.embed_columns_report(true) r",
+				&[],
+			)
+			.await
+			.map_err(|e| database_error(&e))?
+			.get(0);
+		serde_json::from_str::<Value>(&text)
+			.map_err(|e| ApiError::new(Class::Upstream, e.to_string()))
+	}
+	.await;
+	match result {
+		Ok(data) => axum::Json(json!({"object": "list", "data": data})).into_response(),
+		Err(error) => error.into_response(),
+	}
+}
+
+fn embedding_id(id: &str) -> Result<i32, ApiError> {
+	id.parse::<i32>()
+		.map_err(|_| ApiError::new(Class::BadRequest, "An embedding column's id is a number."))
+}
+
+fn no_embedding() -> ApiError {
+	let mut error = ApiError::new(
+		Class::BadRequest,
+		"There is no automatic embedding column with that id.",
+	);
+	error.status = Some(StatusCode::NOT_FOUND);
+	error
+}
+
+/// Pauses or resumes one column: `{"enabled": false}`.
+async fn edit_embedding(
+	State(proxy): State<Arc<Proxy>>,
+	headers: HeaderMap,
+	Path(id): Path<String>,
+	body: Result<Bytes, BytesRejection>,
+) -> Response {
+	#[derive(serde::Deserialize)]
+	#[serde(deny_unknown_fields)]
+	struct Edit {
+		enabled: bool,
+	}
+	let result = async {
+		let (_, client) = admin(&proxy, &headers).await?;
+		let id = embedding_id(&id)?;
+		let body = body.map_err(|r| ApiError::new(Class::BadRequest, r.body_text()))?;
+		let edit: Edit = serde_json::from_slice(&body).map_err(|e| {
+			ApiError::new(
+				Class::BadRequest,
+				format!("An embedding column's edit is {{\"enabled\": true or false}}: {e}"),
+			)
+		})?;
+		let changed = client
+			.execute(
+				"UPDATE psyche.embed_columns SET enabled = $2, updated_at = clock_timestamp() \
+				 WHERE id = $1",
+				&[&id, &edit.enabled],
+			)
+			.await
+			.map_err(|e| database_error(&e))?;
+		if changed == 0 {
+			return Err(no_embedding());
+		}
+		let _ = client
+			.execute("SELECT pg_notify('psyche_embed', $1)", &[&id.to_string()])
+			.await;
+		Ok(())
+	}
+	.await;
+	match result {
+		Ok(()) => StatusCode::NO_CONTENT.into_response(),
+		Err(error) => error.into_response(),
+	}
+}
+
+/// Lets the rows one column set aside be tried again, and clears its last error.
+async fn retry_embedding(
+	State(proxy): State<Arc<Proxy>>,
+	headers: HeaderMap,
+	Path(id): Path<String>,
+) -> Response {
+	let result = async {
+		let (_, client) = admin(&proxy, &headers).await?;
+		let id = embedding_id(&id)?;
+		let changed = client
+			.execute(
+				"UPDATE psyche.embed_columns SET last_error = NULL, last_error_at = NULL \
+				 WHERE id = $1",
+				&[&id],
+			)
+			.await
+			.map_err(|e| database_error(&e))?;
+		if changed == 0 {
+			return Err(no_embedding());
+		}
+		let cleared = client
+			.execute(
+				"DELETE FROM psyche.embed_failures WHERE column_id = $1",
+				&[&id],
+			)
+			.await
+			.map_err(|e| database_error(&e))?;
+		let _ = client
+			.execute("SELECT pg_notify('psyche_embed', $1)", &[&id.to_string()])
+			.await;
+		Ok(cleared)
+	}
+	.await;
+	match result {
+		Ok(cleared) => axum::Json(json!({"cleared": cleared})).into_response(),
+		Err(error) => error.into_response(),
+	}
+}
+
+/// The rows one column set aside, newest first (at most 100): each row's key and why.
+async fn embedding_failures(
+	State(proxy): State<Arc<Proxy>>,
+	headers: HeaderMap,
+	Path(id): Path<String>,
+) -> Response {
+	let result = async {
+		let (_, client) = admin(&proxy, &headers).await?;
+		let id = embedding_id(&id)?;
+		let text: String = client
+			.query_one(
+				"SELECT coalesce(json_agg(f), '[]')::text FROM (SELECT row_key, error, failed_at \
+				 FROM psyche.embed_failures WHERE column_id = $1 ORDER BY failed_at DESC LIMIT 100) f",
+				&[&id],
+			)
+			.await
+			.map_err(|e| database_error(&e))?
+			.get(0);
+		serde_json::from_str::<Value>(&text)
+			.map_err(|e| ApiError::new(Class::Upstream, e.to_string()))
+	}
+	.await;
+	match result {
+		Ok(data) => axum::Json(json!({"object": "list", "data": data})).into_response(),
 		Err(error) => error.into_response(),
 	}
 }
@@ -4509,6 +4664,8 @@ mod tests {
 		client: reqwest::Client,
 		/// What routing knows, for a test that measures it.
 		health: Health,
+		/// The same server in process, as the embedding worker calls it (`embed.rs`).
+		app: Router,
 	}
 
 	impl Setup {
@@ -4667,6 +4824,7 @@ mod tests {
 			});
 			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 			let base = format!("http://{}", listener.local_addr().unwrap());
+			let app = router(proxy.clone());
 			tokio::spawn(async move { axum::serve(listener, router(proxy)).await.unwrap() });
 			Self {
 				base,
@@ -4675,6 +4833,7 @@ mod tests {
 				calls,
 				client: reqwest::Client::new(),
 				health,
+				app,
 			}
 		}
 
@@ -9058,6 +9217,61 @@ mod tests {
 		let call = s.call().await;
 		assert_eq!(call.operation, Operation::Embeddings);
 		assert_eq!(call.usage.unwrap().prompt_tokens, 3);
+	}
+
+	/// The embedding worker's own call: in process, as the service, through the whole pipeline (the
+	/// provider, the log), and a refusal or a provider's trouble read as the worker must read it.
+	#[tokio::test]
+	async fn the_embedding_worker_calls_this_server_as_any_caller() {
+		let mut s = Setup::new().await;
+		let column = |model: &str, input_type: Option<&str>| crate::embed::Column {
+			id: 1,
+			relation: "public.docs".into(),
+			model: model.into(),
+			upstream: "x".into(),
+			input_type: input_type.map(str::to_string),
+			dimensions: None,
+			model_now: Some("x".into()),
+			cleared: true,
+		};
+		let texts = vec!["one".to_string(), "two words".to_string()];
+		let vectors = crate::embed::call(&s.app, SECRET, &column("embed", None), &texts)
+			.await
+			.unwrap();
+		assert_eq!(vectors.len(), 2);
+		assert!(vectors[0].starts_with("[3,"), "{}", vectors[0]);
+		assert_eq!(s.fake.last().path, "/v1/embeddings");
+		assert_eq!(s.call().await.operation, Operation::Embeddings);
+
+		let cohere = crate::embed::call(
+			&s.app,
+			SECRET,
+			&column("cohere", Some("search_document")),
+			&texts,
+		)
+		.await
+		.unwrap();
+		assert_eq!(cohere.len(), 2);
+		assert_eq!(s.fake.last().body["input_type"], "search_document");
+
+		assert!(matches!(
+			crate::embed::call(&s.app, SECRET, &column("picky", None), &texts).await,
+			Err(crate::embed::CallError::Refused(_))
+		));
+		assert!(matches!(
+			crate::embed::call(&s.app, SECRET, &column("fails", None), &texts).await,
+			Err(crate::embed::CallError::Failed(..))
+		));
+		assert!(matches!(
+			crate::embed::call(
+				&s.app,
+				"not-the-secret-not-the-secret-xx",
+				&column("embed", None),
+				&texts
+			)
+			.await,
+			Err(crate::embed::CallError::Failed(..))
+		));
 	}
 
 	#[tokio::test]

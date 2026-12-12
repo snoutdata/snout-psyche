@@ -67,6 +67,16 @@ chooses the model by what the request needs (below). More providers are being bu
   call; `input_type` is Cohere's and may be sent, `search_document` otherwise). `dimensions` maps to
   the model's own field, `encoding_format: base64` returns little-endian `f32`s as OpenAI does, and
   usage is Bedrock's own input count. Token-id input is refused for Bedrock, which takes text only.
+- **Automatic embeddings** (with a database). `select psyche.embed_column('public.docs', 'body',
+  'embedding', model => 'my-embedder')`, run by the table's owner, keeps a `vector(n)` or `halfvec(n)`
+  column filled with the model's embedding of a text column: the rows already there, new rows, and rows
+  whose text changes (a trigger clears the vector in the same statement). One worker per database
+  (`src/embed.rs`) sends up to 96 texts a call through this server's own `/ai/v1/embeddings`, so every
+  batch is logged and held to the budgets like any call. A column keeps one model: what the model is
+  upstream is recorded, and the column stops rather than mix vectors if it changes (`reembed => true`
+  to change it). A row the model refuses is set aside until its text changes. `psyche.embed_status()`,
+  `psyche.embed_retry`, `psyche.unembed_column`, and `GET /ai/v1/admin/embeddings` (with `PATCH` to
+  pause, `POST …/retry`, `GET …/failures`).
 - **Prompt-caching breakpoints reach only a model that takes them.** A `cache_control` breakpoint
   (on a message, a content part or a tool) is sent where you put it to a model whose catalogue
   entry says `"prompt_caching": true`, and removed for every other model, which can answer the

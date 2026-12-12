@@ -85,7 +85,7 @@ pub fn verify(token: &str, secret: &str, now: u64) -> Result<Caller, JwtError> {
 	Ok(Caller { role, claims })
 }
 
-#[cfg(any(test, feature = "fake"))]
+/// A token for `claims`, signed with `secret`: the embedding worker's own calls (`embed.rs`).
 pub fn sign(claims: &Value, secret: &str) -> String {
 	let head = crate::b64url(br#"{"alg":"HS256","typ":"JWT"}"#);
 	let body = crate::b64url(claims.to_string().as_bytes());

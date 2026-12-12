@@ -1,7 +1,7 @@
 [package]
 name = "snout-psyche"
 description = "snout-psyche: an AI gateway for Postgres-backed apps. OpenAI-compatible, routing over your own provider keys, with budgets and the request log in the project's own Postgres."
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/snoutdata/snout-psyche"
@@ -49,6 +49,9 @@ tokio-postgres = "0.7"
 
 # The server: /ai/v1 (and /v1, for clients that take a base URL ending in /v1).
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+# The embedding worker calls this server's own router in process (embed.rs). Already in the
+# lockfile through axum.
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "json", "ansi"] }
 
 

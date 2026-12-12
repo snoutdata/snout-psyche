@@ -16,7 +16,8 @@ cleanup() {
 	"$engine" network rm "$net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-"$engine" run -d --rm --name "$pg" --network "$net" -e POSTGRES_PASSWORD=test postgres:18-alpine >/dev/null
+# pgvector's image is Postgres 18 with the extension, which the automatic embedding test needs.
+"$engine" run -d --rm --name "$pg" --network "$net" -e POSTGRES_PASSWORD=test "${PSYCHE_TEST_PG_IMAGE:-pgvector/pgvector:pg18}" >/dev/null
 # Over TCP: while it initialises, the image runs a temporary server on its socket alone.
 until "$engine" exec "$pg" psql -h 127.0.0.1 -U postgres -tAc 'select 1' >/dev/null 2>&1; do sleep 0.5; done
 

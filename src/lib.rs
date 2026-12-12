@@ -15,6 +15,7 @@ pub mod bedrock;
 pub mod budgets;
 pub mod config;
 pub mod credentials;
+pub mod embed;
 pub mod embeddings;
 pub mod error;
 pub mod eventstream;

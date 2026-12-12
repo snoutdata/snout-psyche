@@ -97,6 +97,11 @@ pub const MIGRATIONS: &[Migration] = &[
 		name: "balance-and-internet",
 		sql: include_str!("../migrations/0015-balance-and-internet.sql"),
 	},
+	Migration {
+		id: 16,
+		name: "embed-columns",
+		sql: include_str!("../migrations/0016-embed-columns.sql"),
+	},
 ];
 
 /// "snout-ps", so it collides with no other advisory lock by accident.
