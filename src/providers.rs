@@ -146,6 +146,25 @@ pub enum Embeddings {
 }
 
 impl Embeddings {
+	/// The body a Bedrock model id embeds with, for a model saved without one: Cohere's
+	/// `cohere.embed-*` and Amazon's `amazon.titan-embed-*`, bare, behind an inference profile
+	/// prefix (`us.`, `global.`) or at the end of an ARN. `None` for every other model. The
+	/// dashboard, admin console and CLI send the same rule (`bedrockEmbeddings` in psyche-admin).
+	pub fn of_upstream(upstream: &str) -> Option<Embeddings> {
+		let id = upstream.trim().to_ascii_lowercase();
+		let after_boundary = |needle: &str| {
+			id.match_indices(needle)
+				.any(|(at, _)| at == 0 || matches!(id.as_bytes()[at - 1], b'.' | b'/'))
+		};
+		if after_boundary("cohere.embed-") {
+			Some(Embeddings::Cohere)
+		} else if after_boundary("amazon.titan-embed-") {
+			Some(Embeddings::Titan)
+		} else {
+			None
+		}
+	}
+
 	pub fn as_str(self) -> &'static str {
 		match self {
 			Embeddings::Titan => "titan",
@@ -750,6 +769,13 @@ pub fn build_model(
 		}),
 	}
 	.map(|price| price.on(provider.kind));
+	// Saved without its form (an add made before the guides sent one), a Bedrock embedding
+	// model is still one: otherwise /embeddings refuses it and it is offered as a chat model.
+	let embeddings = spec.embeddings.or_else(|| {
+		(provider.kind == Kind::Bedrock)
+			.then(|| Embeddings::of_upstream(&upstream))
+			.flatten()
+	});
 	Ok(Model {
 		upstream,
 		name: spec.name.clone(),
@@ -757,7 +783,7 @@ pub fn build_model(
 		prompt_caching: spec.prompt_caching,
 		max_output_tokens: spec.max_output_tokens.filter(|n| *n > 0),
 		reasoning: spec.reasoning,
-		embeddings: spec.embeddings,
+		embeddings,
 		price,
 		fits: spec.fits,
 		internet: spec.internet,
@@ -1000,6 +1026,25 @@ mod tests {
 			{"name": "gpt-4o", "provider": "openai"}
 		]
 	}"#;
+
+	#[test]
+	fn a_bedrock_embedding_model_is_told_by_its_id() {
+		for (id, want) in [
+			("cohere.embed-multilingual-v3", Some(Embeddings::Cohere)),
+			("us.cohere.embed-v4:0", Some(Embeddings::Cohere)),
+			("COHERE.EMBED-ENGLISH-V3", Some(Embeddings::Cohere)),
+			("amazon.titan-embed-text-v2:0", Some(Embeddings::Titan)),
+			(
+				"arn:aws:bedrock:us-west-2::foundation-model/amazon.titan-embed-text-v1",
+				Some(Embeddings::Titan),
+			),
+			("us.anthropic.claude-sonnet-4-5-20250929-v1:0", None),
+			("cohere.command-r-v1:0", None),
+			("notcohere.embed-x", None),
+		] {
+			assert_eq!(Embeddings::of_upstream(id), want, "{id}");
+		}
+	}
 
 	#[test]
 	fn a_catalogue_resolves_names_to_upstream_models() {

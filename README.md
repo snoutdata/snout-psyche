@@ -64,7 +64,9 @@ chooses the model by what the request needs (below). More providers are being bu
   request passes through. To Bedrock it becomes InvokeModel calls in the body the model's catalogue
   entry names with `"embeddings"`: `titan` (Amazon Titan, one text per call, so a list of texts is
   sent a few calls at a time and put back in order) or `cohere` (Cohere v3 and v4, up to 96 texts a
-  call; `input_type` is Cohere's and may be sent, `search_document` otherwise). `dimensions` maps to
+  call; `input_type` is Cohere's and may be sent, `search_document` otherwise). An entry that names
+  neither is told by its id: `cohere.embed-*` is `cohere` and `amazon.titan-embed-*` is `titan`, with
+  or without an inference profile prefix. `dimensions` maps to
   the model's own field, `encoding_format: base64` returns little-endian `f32`s as OpenAI does, and
   usage is Bedrock's own input count. Token-id input is refused for Bedrock, which takes text only.
 - **Automatic embeddings** (with a database). `select psyche.embed_column('public.docs', 'body',
